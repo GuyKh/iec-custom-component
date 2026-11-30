@@ -314,7 +314,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 else:
                     self._bp_number = None
             except IECError as e:
-                _LOGGER.exception("Failed fetching customer", e)
+                _LOGGER.warning("Failed fetching customer: %s", e)
                 self._bp_number = None
 
         for contract_id in self._contract_ids:
@@ -396,7 +396,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 account = await self.api.get_default_account()
                 self._default_account_id = account.id
             except IECError as e:
-                _LOGGER.exception("Failed fetching default account", e)
+                _LOGGER.warning("Failed fetching default account: %s", e)
                 return None
 
         return self._default_account_id
@@ -479,7 +479,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                         bp_number_for_contract, str(contract_id)
                     )
                 except IECError as e:
-                    _LOGGER.exception("Failed fetching invoices", e)
+                    _LOGGER.warning("Failed fetching invoices: %s", e)
                     billing_invoices = None
 
             if billing_invoices and billing_invoices.invoices:

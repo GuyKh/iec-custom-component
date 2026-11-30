@@ -502,13 +502,14 @@ class IecDataFetcher:
                     self._readings[key] = reading
                 else:
                     reading = None
-            except IECError:
-                _LOGGER.exception(
+            except IECError as e:
+                _LOGGER.warning(
                     "Failed fetching reading for Contract: %s, "
-                    "date: %s, resolution: %s",
+                    "date: %s, resolution: %s: %s",
                     contract_id,
                     reading_date.strftime("%d-%m-%Y"),
                     resolution,
+                    e,
                 )
                 reading = None
 
