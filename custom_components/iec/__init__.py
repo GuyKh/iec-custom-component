@@ -10,7 +10,7 @@ from .coordinator import IecApiCoordinator
 
 type IecConfigEntry = ConfigEntry[IecApiCoordinator]
 
-PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR]
+PLATFORMS: list[Platform] = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: IecConfigEntry) -> bool:

@@ -5,6 +5,11 @@
                 "name": "האם שולמה חשבונית אחרונה {multi_contract}"
             }
         },
+        "button": {
+            "send_consumption_report": {
+                "name": "שליחת קובץ צריכה למייל{multi_contract}"
+            }
+        },
         "sensor": {
             "access_token_expiry_time": {
                 "name": "תאריך פג התוקף של טוקן הגישה"

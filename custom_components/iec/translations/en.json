@@ -5,6 +5,11 @@
                 "name": "Is last invoice {multi_contract} paid"
             }
         },
+        "button": {
+            "send_consumption_report": {
+                "name": "Send consumption report{multi_contract}"
+            }
+        },
         "sensor": {
             "access_token_expiry_time": {
                 "name": "Access Token Expiry Time"
