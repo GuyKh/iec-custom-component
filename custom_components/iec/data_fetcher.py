@@ -137,10 +137,11 @@ class IecDataFetcher:
                         )
                     )
                 self._devices_by_contract_id[contract_id] = devices
-            except IECError:
-                _LOGGER.exception(
-                    "Failed fetching devices by contract %s",
+            except IECError as e:
+                _LOGGER.warning(
+                    "Failed fetching devices by contract %s: %s",
                     contract_id,
+                    e,
                 )
                 devices = []
         return devices or []
@@ -160,10 +161,11 @@ class IecDataFetcher:
         if contracts is _MISSING:
             try:
                 contracts = await self._api_call(self.api.get_contracts(bp_number))
-            except IECError:
-                _LOGGER.exception(
-                    "Failed fetching contracts for BP number %s",
+            except IECError as e:
+                _LOGGER.warning(
+                    "Failed fetching contracts for BP number %s: %s",
                     bp_number,
+                    e,
                 )
                 contracts = []
             self._contracts_by_bp_number[bp_number] = contracts
@@ -192,9 +194,11 @@ class IecDataFetcher:
                 )
                 if devices:
                     self._devices_by_meter_id[meter_id] = devices
-            except IECError:
-                _LOGGER.exception(
-                    "Failed fetching device details by meter id %s", meter_id
+            except IECError as e:
+                _LOGGER.warning(
+                    "Failed fetching device details by meter id %s: %s",
+                    meter_id,
+                    e,
                 )
         return self._devices_by_meter_id.get(meter_id)
 
@@ -238,9 +242,11 @@ class IecDataFetcher:
                                 contract_id,
                                 reading_meter_id,
                             )
-            except IECError:
-                _LOGGER.exception(
-                    "Failed fetching device details by meter id %s", meter_id
+            except IECError as e:
+                _LOGGER.warning(
+                    "Failed fetching device details by meter id %s: %s",
+                    meter_id,
+                    e,
                 )
         return self._last_meter_reading.get(key)
 
@@ -249,8 +255,8 @@ class IecDataFetcher:
         if self._kwh_tariff is _MISSING:
             try:
                 self._kwh_tariff = await self._api_call(self.api.get_kwh_tariff())
-            except IECError:
-                _LOGGER.exception("Failed fetching kWh Tariff")
+            except IECError as e:
+                _LOGGER.warning("Failed fetching kWh Tariff: %s", e)
             except Exception:
                 _LOGGER.exception("Unexpected error fetching kWh Tariff")
 
@@ -275,8 +281,8 @@ class IecDataFetcher:
         if self._kva_tariff is _MISSING:
             try:
                 self._kva_tariff = await self._api_call(self.api.get_kva_tariff())
-            except IECError:
-                _LOGGER.exception("Failed fetching KVA Tariff from IEC API")
+            except IECError as e:
+                _LOGGER.warning("Failed fetching KVA Tariff from IEC API: %s", e)
             except Exception:
                 _LOGGER.exception("Unexpected error fetching KVA Tariff")
 
@@ -391,8 +397,10 @@ class IecDataFetcher:
                     self.api.get_delivery_tariff(phase)
                 )
                 self._delivery_tariff_by_phase[phase] = delivery_tariff
-            except IECError:
-                _LOGGER.exception("Failed fetching Delivery Tariff by phase %s", phase)
+            except IECError as e:
+                _LOGGER.warning(
+                    "Failed fetching Delivery Tariff by phase %s: %s", phase, e
+                )
                 delivery_tariff = 0.0
         return delivery_tariff or 0.0
 
@@ -405,9 +413,11 @@ class IecDataFetcher:
                     self.api.get_distribution_tariff(phase)
                 )
                 self._distribution_tariff_by_phase[phase] = distribution_tariff
-            except IECError:
-                _LOGGER.exception(
-                    "Failed fetching Distribution Tariff by phase %s", phase
+            except IECError as e:
+                _LOGGER.warning(
+                    "Failed fetching Distribution Tariff by phase %s: %s",
+                    phase,
+                    e,
                 )
                 distribution_tariff = 0.0
         return distribution_tariff or 0.0
@@ -428,9 +438,11 @@ class IecDataFetcher:
                 )
             )
             self._connection_size_by_account_id[account_id] = connection_size
-        except IECError:
-            _LOGGER.exception(
-                "Failed fetching Masa Connection Size for account %s", account_id
+        except IECError as e:
+            _LOGGER.warning(
+                "Failed fetching Masa Connection Size for account %s: %s",
+                account_id,
+                e,
             )
             return None
 
@@ -445,10 +457,11 @@ class IecDataFetcher:
                     self.api.get_power_size(connection_size)
                 )
                 self._power_size_by_connection_size[connection_size] = power_size
-            except IECError:
-                _LOGGER.exception(
-                    "Failed fetching Power Size by Connection Size %s",
+            except IECError as e:
+                _LOGGER.warning(
+                    "Failed fetching Power Size by Connection Size %s: %s",
                     connection_size,
+                    e,
                 )
                 power_size = 0.0
         return power_size or 0.0
