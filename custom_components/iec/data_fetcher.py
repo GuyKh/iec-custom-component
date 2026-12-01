@@ -244,7 +244,7 @@ class IecDataFetcher:
                             )
             except IECError as e:
                 _LOGGER.warning(
-                    "Failed fetching device details by meter id %s: %s",
+                    "Failed fetching last meter reading for meter id %s: %s",
                     meter_id,
                     e,
                 )
