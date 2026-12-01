@@ -63,7 +63,7 @@ async def insert_statistics(
     localized_today = datetime.now(TIMEZONE)
 
     if not devices:
-        _LOGGER.error(
+        _LOGGER.warning(
             "[IEC Statistics] Failed fetching devices for IEC Contract %s",
             contract_id,
         )
