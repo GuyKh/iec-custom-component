@@ -224,7 +224,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
     @property
     def _initial_refresh_issue_id(self) -> str:
-        return f"initial_refresh_failed_{self.config_entry.entry_id}"
+        return f"initial_refresh_failed_{self._config_entry.entry_id}"
 
     @callback
     def _async_create_initial_refresh_issue(self) -> None:
@@ -236,7 +236,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             is_fixable=False,
             severity=ir.IssueSeverity.WARNING,
             translation_key="initial_refresh_failed",
-            translation_placeholders={"account": self.config_entry.title},
+            translation_placeholders={"account": self._config_entry.title},
         )
         if self._issue_listener_unsub is None:
             # Clear the issue on the first successful refresh, including the
