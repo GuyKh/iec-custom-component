@@ -332,8 +332,8 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 all_contracts.extend(contracts_for_bp)
                 for contract in contracts_for_bp:
                     self._set_contract_bp_mapping(int(contract.contract_id), bp_number)
-            except IECError:
-                _LOGGER.exception("Failed fetching contracts for BP %s", bp_number)
+            except IECError as e:
+                _LOGGER.warning("Failed fetching contracts for BP %s: %s", bp_number, e)
 
         if not self._contract_ids:
             self._contract_ids = [
