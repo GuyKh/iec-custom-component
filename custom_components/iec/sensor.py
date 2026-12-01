@@ -53,7 +53,7 @@ from .const import (
     TOTAL_EST_BILL_ATTR_NAME,
 )
 from .coordinator import IecApiCoordinator
-from .iec_entity import IecEntity
+from .iec_entity import IecEntity, async_add_entities_when_ready
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -482,13 +482,14 @@ async def async_setup_entry(
     """Set up the IEC sensor."""
 
     coordinator: IecApiCoordinator = entry.runtime_data
-    entities: list[SensorEntity] = []
+    async_add_entities_when_ready(
+        entry, coordinator, async_add_entities, _build_sensors
+    )
 
-    if coordinator.data is None:
-        _LOGGER.error(
-            "Coordinator has no data - skipping sensor setup. Reauth may be needed."
-        )
-        return
+
+def _build_sensors(coordinator: IecApiCoordinator) -> list[SensorEntity]:
+    """Build the sensor entities from the coordinator data."""
+    entities: list[SensorEntity] = []
 
     is_multi_contract = (
         len(
@@ -548,7 +549,7 @@ async def async_setup_entry(
                     )
                 )
 
-    async_add_entities(entities)
+    return entities
 
 
 class IecSensor(IecEntity, SensorEntity):

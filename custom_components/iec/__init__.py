@@ -18,8 +18,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: IecConfigEntry) -> bool:
     iec_coordinator = IecApiCoordinator(hass, entry)
     entry.runtime_data = iec_coordinator
 
-    await iec_coordinator.async_config_entry_first_refresh()
+    # Set up the platforms before any data is available; they add their entities
+    # once the first refresh succeeds. The first refresh runs in the background so
+    # slow IEC API responses don't delay Home Assistant startup.
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    entry.async_create_background_task(
+        hass,
+        iec_coordinator.async_initial_refresh(),
+        name="iec_initial_refresh",
+    )
 
     return True
 

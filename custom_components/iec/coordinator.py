@@ -82,6 +82,9 @@ from .statistics import insert_statistics
 
 _LOGGER = logging.getLogger(__name__)
 
+# Retry delays (seconds) for the background initial refresh
+_INITIAL_REFRESH_RETRY_DELAYS = (60, 300, 900)
+
 
 async def _probe_future_consumption(
     fetcher: IecDataFetcher,
@@ -185,6 +188,31 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self._dummy_listener_unsub: Callable[[], None] | None = self.async_add_listener(
             _dummy_listener
         )
+
+    async def async_initial_refresh(self) -> None:
+        """Run the first refresh in the background, retrying until it succeeds.
+
+        Replaces async_config_entry_first_refresh so setup doesn't block on the
+        IEC API. Failed attempts are retried sooner than the regular hourly
+        update interval, so entities are created soon after the API recovers.
+        """
+        for delay in (*_INITIAL_REFRESH_RETRY_DELAYS, None):
+            await self.async_refresh()
+            if self.data is not None:
+                return
+            if isinstance(self.last_exception, ConfigEntryAuthFailed):
+                # async_refresh already started the reauth flow
+                return
+            if delay is None:
+                # Give up on fast retries; the regular update interval continues
+                return
+            _LOGGER.warning(
+                "Initial IEC data refresh failed, retrying in %d seconds", delay
+            )
+            await asyncio.sleep(delay)
+            if self.data is not None:
+                # A scheduled refresh succeeded in the meantime
+                return
 
     async def async_unload(self):
         """Unload the coordinator, cancel any pending tasks."""
