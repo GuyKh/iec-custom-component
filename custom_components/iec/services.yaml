@@ -1,0 +1,11 @@
+send_consumption_report:
+  fields:
+    email:
+      example: "name@example.com"
+      selector:
+        text:
+          type: email
+    contract_id:
+      example: "123456"
+      selector:
+        text:

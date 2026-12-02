@@ -5,11 +5,6 @@
                 "name": "האם שולמה חשבונית אחרונה {multi_contract}"
             }
         },
-        "button": {
-            "send_consumption_report": {
-                "name": "שליחת קובץ צריכה למייל{multi_contract}"
-            }
-        },
         "sensor": {
             "access_token_expiry_time": {
                 "name": "תאריך פג התוקף של טוקן הגישה"
@@ -84,6 +79,20 @@
         }
     },
     "services": {
+        "send_consumption_report": {
+            "name": "שליחת קובץ צריכה",
+            "description": "מבקש מחברת החשמל לשלוח למייל את קובץ הצריכה של החודש הנוכחי (כמו \"שליחה למייל\" באתר של חברת החשמל).",
+            "fields": {
+                "email": {
+                    "name": "מייל",
+                    "description": "לאן לשלוח את הקובץ. ברירת מחדל: המייל הרשום בחשבון בחברת החשמל."
+                },
+                "contract_id": {
+                    "name": "מספר חוזה",
+                    "description": "ברירת מחדל: החוזה הראשון."
+                }
+            }
+        },
         "debug_get_coordinator_data": {
             "name": "הדפס מידע במערכת מחברת החשמל",
             "description": "הדפס מידע שנטען מחב' חשמל לצורך ניפוי שגיאות"
