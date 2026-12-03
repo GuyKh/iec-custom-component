@@ -6,12 +6,21 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
+from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.components.diagnostics import async_redact_data
+from homeassistant.core import (
+    HomeAssistant,
+    ServiceCall,
+    ServiceResponse,
+    SupportsResponse,
+)
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.json import json_dumps
+from homeassistant.util.json import json_loads
 from iec_api.models.exceptions import IECError
 from iec_api.models.remote_reading import ReadingResolution
 
@@ -24,10 +33,13 @@ from .const import (
     STATICS_DICT_NAME,
 )
 from .coordinator import IecApiCoordinator
+from .diagnostics import TO_REDACT
 
 _LOGGER = logging.getLogger(__name__)
 
 SERVICE_SEND_CONSUMPTION_REPORT = "send_consumption_report"
+SERVICE_DEBUG_GET_COORDINATOR_DATA = "debug_get_coordinator_data"
+DEBUG_EVENT = "custom_component_debug_event"
 ATTR_EMAIL = "email"
 ATTR_CONTRACT_ID = "contract_id"
 
@@ -59,6 +71,32 @@ def async_setup_services(hass: HomeAssistant) -> None:
         SERVICE_SEND_CONSUMPTION_REPORT,
         _async_send_consumption_report,
         schema=SEND_CONSUMPTION_REPORT_SCHEMA,
+    )
+
+    async def _async_debug_get_coordinator_data(call: ServiceCall) -> ServiceResponse:
+        """Return the coordinator data of every IEC entry, with secrets redacted.
+
+        Same as the removed debug action (log it and fire an event), but redacted
+        like the diagnostics download, and also returned as the action response.
+        """
+        data = {
+            entry.title: async_redact_data(entry.runtime_data.data, TO_REDACT)
+            if entry.runtime_data and entry.runtime_data.data
+            else None
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            if entry.state is ConfigEntryState.LOADED
+        }
+        # Convert dataclasses/datetimes to plain JSON values
+        response = json_loads(json_dumps(data))
+        _LOGGER.info("Coordinator data: %s", response)
+        hass.bus.async_fire(DEBUG_EVENT, {"data": response})
+        return response  # type: ignore[return-value]
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_DEBUG_GET_COORDINATOR_DATA,
+        _async_debug_get_coordinator_data,
+        supports_response=SupportsResponse.OPTIONAL,
     )
 
 
@@ -137,7 +175,7 @@ async def _async_send_report(
     Like the IEC website: fetch this month's readings, then send them back.
     """
     api = coordinator.api
-    contract_data = next(
+    contract_data: dict[str, Any] = next(
         (
             value
             for key, value in coordinator.data.items()

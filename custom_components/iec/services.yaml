@@ -9,3 +9,5 @@ send_consumption_report:
       example: "123456"
       selector:
         text:
+
+debug_get_coordinator_data:
