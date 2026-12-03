@@ -79,6 +79,20 @@
         }
     },
     "services": {
+        "send_consumption_report": {
+            "name": "Send consumption report",
+            "description": "Ask IEC to email the consumption report file of the current month (like \"send to email\" on the IEC website).",
+            "fields": {
+                "email": {
+                    "name": "Email",
+                    "description": "Where to send the report. Default: the email registered with the IEC account."
+                },
+                "contract_id": {
+                    "name": "Contract ID",
+                    "description": "Default: the first contract."
+                }
+            }
+        },
         "debug_get_coordinator_data": {
             "name": "Get IEC Coordinator Data",
             "description": "Fetch and return the coordinator data for debugging purposes."
