@@ -27,7 +27,7 @@ from .const import (
     METER_ID_ATTR_NAME,
 )
 from .coordinator import IecApiCoordinator
-from .iec_entity import IecEntity
+from .iec_entity import IecEntity, async_add_entities_when_ready
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,13 +66,13 @@ async def async_setup_entry(
 ) -> None:
     """Set up a IEC binary sensors based on a config entry."""
     coordinator: IecApiCoordinator = entry.runtime_data
+    async_add_entities_when_ready(
+        entry, coordinator, async_add_entities, _build_binary_sensors
+    )
 
-    if coordinator.data is None:
-        _LOGGER.error(
-            "Coordinator has no data - skipping binary sensor setup. Reauth may be needed."
-        )
-        return
 
+def _build_binary_sensors(coordinator: IecApiCoordinator) -> list[BinarySensorEntity]:
+    """Build the binary sensor entities from the coordinator data."""
     is_multi_contract = (
         len(
             list(
@@ -103,7 +103,7 @@ async def async_setup_entry(
                 )
             )
 
-    async_add_entities(entities)
+    return entities
 
 
 class IecBinarySensorEntity(IecEntity, BinarySensorEntity):

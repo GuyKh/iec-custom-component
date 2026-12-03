@@ -132,5 +132,11 @@
             "already_configured": "Service is already configured",
             "reauth_successful": "Re-authentication was successful"
         }
+    },
+    "issues": {
+        "initial_refresh_failed": {
+            "title": "IEC failed to load data, retrying",
+            "description": "The IEC integration ({account}) couldn't load data from the IEC servers, retrying. Its entities will be unavailable until loading succeeds. This message disappears automatically once it does."
+        }
     }
 }

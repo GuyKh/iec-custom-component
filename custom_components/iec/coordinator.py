@@ -17,6 +17,7 @@ from homeassistant.const import CONF_API_TOKEN
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers import aiohttp_client
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from iec_api.iec_client import IecClient
 from iec_api.models.contract import Contract
@@ -55,6 +56,7 @@ from .const import (
     CONTRACT_DICT_NAME,
     CONTRACT_ID_ATTR_NAME,
     DAILY_READINGS_DICT_NAME,
+    DOMAIN,
     ELECTRIC_INVOICE_DOC_ID,
     EMPTY_INVOICE,
     EST_BILL_CONSUMPTION_PRICE_ATTR_NAME,
@@ -81,6 +83,9 @@ from .data_fetcher import IecDataFetcher
 from .statistics import insert_statistics
 
 _LOGGER = logging.getLogger(__name__)
+
+# Retry delays (seconds) for the background initial refresh
+_INITIAL_REFRESH_RETRY_DELAYS = (60, 300, 900)
 
 
 async def _probe_future_consumption(
@@ -185,9 +190,76 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         self._dummy_listener_unsub: Callable[[], None] | None = self.async_add_listener(
             _dummy_listener
         )
+        self._issue_listener_unsub: Callable[[], None] | None = None
+
+    async def async_initial_refresh(self) -> None:
+        """Run the first refresh in the background, retrying until it succeeds.
+
+        Replaces async_config_entry_first_refresh so setup doesn't block on the
+        IEC API. Failed attempts are retried sooner than the regular hourly
+        update interval, so entities are created soon after the API recovers.
+        While the first refresh hasn't succeeded, a repair issue tells the user.
+        """
+        for delay in (*_INITIAL_REFRESH_RETRY_DELAYS, None):
+            await self.async_refresh()
+            if self.data is not None:
+                self._async_clear_initial_refresh_issue()
+                return
+            if isinstance(self.last_exception, ConfigEntryAuthFailed):
+                # async_refresh already started the reauth flow
+                return
+            self._async_create_initial_refresh_issue()
+            if delay is None:
+                # Give up on fast retries; the regular update interval continues
+                # and the issue is cleared once a refresh succeeds
+                return
+            _LOGGER.warning(
+                "Initial IEC data refresh failed, retrying in %d seconds", delay
+            )
+            await asyncio.sleep(delay)
+            if self.data is not None:
+                # A scheduled refresh succeeded in the meantime
+                self._async_clear_initial_refresh_issue()
+                return
+
+    @property
+    def _initial_refresh_issue_id(self) -> str:
+        return f"initial_refresh_failed_{self._config_entry.entry_id}"
+
+    @callback
+    def _async_create_initial_refresh_issue(self) -> None:
+        """Show a repair issue while the first data refresh keeps failing."""
+        ir.async_create_issue(
+            self.hass,
+            DOMAIN,
+            self._initial_refresh_issue_id,
+            is_fixable=False,
+            severity=ir.IssueSeverity.WARNING,
+            translation_key="initial_refresh_failed",
+            translation_placeholders={"account": self._config_entry.title},
+        )
+        if self._issue_listener_unsub is None:
+            # Clear the issue on the first successful refresh, including the
+            # regular hourly ones after the fast retries are exhausted
+            self._issue_listener_unsub = self.async_add_listener(
+                self._async_on_update_clear_issue
+            )
+
+    @callback
+    def _async_on_update_clear_issue(self) -> None:
+        if self.data is not None:
+            self._async_clear_initial_refresh_issue()
+
+    @callback
+    def _async_clear_initial_refresh_issue(self) -> None:
+        if self._issue_listener_unsub is not None:
+            self._issue_listener_unsub()
+            self._issue_listener_unsub = None
+        ir.async_delete_issue(self.hass, DOMAIN, self._initial_refresh_issue_id)
 
     async def async_unload(self):
         """Unload the coordinator, cancel any pending tasks."""
+        self._async_clear_initial_refresh_issue()
         if self._dummy_listener_unsub is not None:
             self._dummy_listener_unsub()
             self._dummy_listener_unsub = None
