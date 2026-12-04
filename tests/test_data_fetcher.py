@@ -15,6 +15,7 @@ def _make_fetcher(api=None) -> IecDataFetcher:
     fetcher.api = api or MagicMock()
     fetcher._readings = {}
     fetcher._today_readings = {}
+    fetcher._last_invoice_date = None
     fetcher._api_call = AsyncMock()
     return fetcher
 
