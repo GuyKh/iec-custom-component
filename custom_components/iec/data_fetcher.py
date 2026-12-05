@@ -79,6 +79,7 @@ class IecDataFetcher:
         self._cached_calculators_result: tuple[float | None, float | None] | Any = (
             _MISSING
         )
+        self._last_invoice_date: datetime | None = None
         self._api_session = aiohttp_client.async_get_clientsession(
             hass, family=socket.AF_INET
         )
@@ -505,7 +506,11 @@ class IecDataFetcher:
                         mapped_meter_kind,
                         str(device_id),
                         int(device_code),
-                        last_invoice_date if last_invoice_date else reading_date,
+                        last_invoice_date
+                        if last_invoice_date
+                        else self._last_invoice_date
+                        if self._last_invoice_date
+                        else reading_date,
                         reading_date,
                         resolution,
                         str(contract_id),
@@ -632,6 +637,7 @@ class IecDataFetcher:
         self._kwh_tariff = _MISSING
         self._kva_tariff = _MISSING
         self._cached_calculators_result = _MISSING
+        self._last_invoice_date = None
 
     @staticmethod
     def _normalize_bp_number(bp_number: str | None) -> str | None:
