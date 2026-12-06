@@ -501,16 +501,23 @@ class IecDataFetcher:
         reading = self._readings.get(key, _MISSING)
         if reading is _MISSING:
             try:
+                # Determine the lastInvoiceDate to use:
+                # 1. If explicitly provided, use it directly
+                # 2. Otherwise, fall back to the cached _last_invoice_date per update cycle
+                # 3. If neither is available, use the reading_date as fallback
+                if last_invoice_date:
+                    effective_last_invoice_date = last_invoice_date
+                elif self._last_invoice_date:
+                    effective_last_invoice_date = self._last_invoice_date
+                else:
+                    effective_last_invoice_date = reading_date
+
                 reading = await self._api_call(
                     self.api.get_remote_reading(
                         mapped_meter_kind,
                         str(device_id),
                         int(device_code),
-                        last_invoice_date
-                        if last_invoice_date
-                        else self._last_invoice_date
-                        if self._last_invoice_date
-                        else reading_date,
+                        effective_last_invoice_date,
                         reading_date,
                         resolution,
                         str(contract_id),
