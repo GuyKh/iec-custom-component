@@ -306,14 +306,11 @@ SMART_ELEC_SENSORS: tuple[IecEntityDescription, ...] = (
                 ].total_import
                 is not None
             )
-            else (
-                data[INVOICE_DICT_NAME].meter_readings[0].reading
-                if (
-                    data[INVOICE_DICT_NAME] != EMPTY_INVOICE
-                    and data[INVOICE_DICT_NAME].meter_readings
-                )
-                else None
-            )
+            # No fallback to the last invoice's reading: it is older than the real
+            # meter total, so reporting it makes this TOTAL_INCREASING sensor drop
+            # and rise again, which Home Assistant records as a reset followed by
+            # new consumption.
+            else None
         ),
     ),
     IecMeterEntityDescription(
