@@ -560,6 +560,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                     last_invoice_date,
                     from_date,
                 ) = select_last_electric_invoice(billing_invoices.invoices)
+                self._fetcher._last_invoice_date = last_invoice_date
                 if last_invoice is EMPTY_INVOICE:
                     _LOGGER.warning(
                         "No invoices with document_id=%s for contract %s; "
@@ -571,6 +572,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 last_invoice = EMPTY_INVOICE
                 last_invoice_date = None
                 from_date = None
+                self._fetcher._last_invoice_date = None
 
             future_consumption: dict[str, FutureConsumptionInfo | None] = {}
             daily_readings: dict[str, list[PeriodConsumption]] = {}

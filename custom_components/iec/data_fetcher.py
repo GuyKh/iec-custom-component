@@ -30,7 +30,11 @@ from iec_api.models.remote_reading import (
     RemoteReadingResponse,
 )
 
-from .bill import _map_meter_kind_to_remote_reading_param, _select_meter_data
+from .bill import (
+    _map_meter_kind_to_remote_reading_param,
+    _select_meter_data,
+    select_last_electric_invoice,
+)
 from .commons import find_reading_by_date
 from .const import CONF_BP_NUMBER, CONF_BP_NUMBER_TO_CONTRACT
 
@@ -79,6 +83,7 @@ class IecDataFetcher:
         self._cached_calculators_result: tuple[float | None, float | None] | Any = (
             _MISSING
         )
+        self._last_invoice_date: datetime | None = None
         self._api_session = aiohttp_client.async_get_clientsession(
             hass, family=socket.AF_INET
         )
@@ -500,12 +505,32 @@ class IecDataFetcher:
         reading = self._readings.get(key, _MISSING)
         if reading is _MISSING:
             try:
+                # Determine the lastInvoiceDate to use:
+                # 1. If explicitly provided, use it directly
+                # 2. Otherwise, fall back to the cached _last_invoice_date per update cycle
+                # 3. If neither is available, fetch from billing invoices API
+                #    to ensure we get a valid lastInvoiceDate (required for MONTHLY
+                #    readings to return non-zeroed export data from IEC API).
+                # 4. If fetching fails, use the reading_date as final fallback.
+                if last_invoice_date:
+                    effective_last_invoice_date = last_invoice_date
+                elif self._last_invoice_date:
+                    effective_last_invoice_date = self._last_invoice_date
+                else:
+                    # Fetch last invoice date from billing invoices
+                    fetched_last_invoice_date = await self._fetch_last_invoice_date(
+                        contract_id,
+                        reading_date,
+                    )
+                    # Use fetched date if available, otherwise fall back to reading_date
+                    effective_last_invoice_date = fetched_last_invoice_date or reading_date
+
                 reading = await self._api_call(
                     self.api.get_remote_reading(
                         mapped_meter_kind,
                         str(device_id),
                         int(device_code),
-                        last_invoice_date if last_invoice_date else reading_date,
+                        effective_last_invoice_date,
                         reading_date,
                         resolution,
                         str(contract_id),
@@ -622,6 +647,44 @@ class IecDataFetcher:
                 daily_reading.consumption,
             )
 
+    async def _fetch_last_invoice_date(
+        self,
+        contract_id: int,
+        reading_date: datetime,
+    ) -> datetime | None:
+        """Fetch the last invoice date from billing invoices for the given contract.
+
+        IEC API requires lastInvoiceDate to be set to the day after the most recent
+        invoice's fullDate to return non-zeroed export data (especially for MONTHLY
+        readings). Without it, the API may return zeroed/current-period data.
+
+        Returns: last_invoice_date (day after most recent invoice's fullDate), or
+        None if no invoices are available or config entry is not available.
+        """
+        try:
+            bp_number = self._get_bp_number_for_contract(contract_id)
+            if not bp_number:
+                return None
+
+            billing_invoices = await self._api_call(
+                self.api.get_billing_invoices(bp_number, str(contract_id))
+            )
+            if billing_invoices and billing_invoices.invoices:
+                last_invoice, last_invoice_date, from_date = (
+                    select_last_electric_invoice(billing_invoices.invoices)
+                )
+                # Only update _last_invoice_date if we successfully fetched it
+                self._last_invoice_date = last_invoice_date
+                return last_invoice_date
+        except (IECError, AttributeError) as e:
+            _LOGGER.warning(
+                "Failed fetching billing invoices for contract %s to determine "
+                "lastInvoiceDate: %s",
+                contract_id,
+                e,
+            )
+        return None
+
     def clear_per_cycle_caches(self) -> None:
         """Clear all per-update-cycle caches. Called after each update cycle."""
         self._today_readings = {}
@@ -632,6 +695,7 @@ class IecDataFetcher:
         self._kwh_tariff = _MISSING
         self._kva_tariff = _MISSING
         self._cached_calculators_result = _MISSING
+        self._last_invoice_date = None
 
     @staticmethod
     def _normalize_bp_number(bp_number: str | None) -> str | None:
