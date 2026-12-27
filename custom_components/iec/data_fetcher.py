@@ -69,6 +69,7 @@ class IecDataFetcher:
         self._today_readings: dict[str, RemoteReadingResponse] = {}
         self._devices_by_contract_id: dict[int, list[DeviceInDevice]] = {}
         self._contracts_by_bp_number: dict[str, list[Contract]] = {}
+        self._meter_kind_by_contract: dict[int, str] = {}
         self._last_meter_reading: dict[tuple[int, int], MeterReading] = {}
         self._devices_by_meter_id: dict[str, Devices] = {}
         self._delivery_tariff_by_phase: dict[int, float] = {}
@@ -166,6 +167,7 @@ class IecDataFetcher:
         if contracts is _MISSING:
             try:
                 contracts = await self._api_call(self.api.get_contracts(bp_number))
+                self._contracts_by_bp_number[bp_number] = contracts
             except IECError as e:
                 _LOGGER.warning(
                     "Failed fetching contracts for BP number %s: %s",
@@ -173,12 +175,15 @@ class IecDataFetcher:
                     e,
                 )
                 contracts = []
-            self._contracts_by_bp_number[bp_number] = contracts
 
         for contract in contracts or []:
             if contract.contract_id and int(contract.contract_id) == contract_id:
-                return "Backstream" if contract.producer_type == 1 else "Consumption"
-        return "Consumption"
+                meter_kind = (
+                    "Backstream" if contract.producer_type == 1 else "Consumption"
+                )
+                self._meter_kind_by_contract[contract_id] = meter_kind
+                return meter_kind
+        return self._meter_kind_by_contract.get(contract_id, "Consumption")
 
     def _get_bp_number_for_contract(self, contract_id: int) -> str | None:
         """Return the BP number associated with a contract id."""
