@@ -88,6 +88,100 @@ _LOGGER = logging.getLogger(__name__)
 _INITIAL_REFRESH_RETRY_DELAYS = (60, 300, 900)
 
 
+def _previous_contract_data(
+    previous_data: dict[str, Any],
+    contract_id: int,
+) -> dict[str, Any]:
+    """Return previous data for a contract, or an empty mapping."""
+    previous = previous_data.get(str(contract_id))
+    return previous if isinstance(previous, dict) else {}
+
+
+def _get_previous_device_value(
+    previous_contract_data: dict[str, Any],
+    key: str,
+    device_number: str,
+) -> Any:
+    """Return a device value from the previous coordinator payload, if present."""
+    values = previous_contract_data.get(key)
+    if isinstance(values, dict):
+        return values.get(device_number)
+    return None
+
+
+def _restore_previous_device_data(
+    previous_contract_data: dict[str, Any],
+    device: DeviceInDevice,
+    daily_readings: dict[str, list[PeriodConsumption]],
+    future_consumption: dict[str, FutureConsumptionInfo | None],
+    backstream_meters: dict[str, bool],
+    backstream_totals: dict[str, dict[str, float | None]],
+) -> None:
+    """Keep last-known-good readings after a transient API failure for a device."""
+    device_number = device.device_number
+    previous_daily = _get_previous_device_value(
+        previous_contract_data, DAILY_READINGS_DICT_NAME, device_number
+    )
+    daily_readings[device_number] = (
+        previous_daily if isinstance(previous_daily, list) else []
+    )
+    previous_future = _get_previous_device_value(
+        previous_contract_data, FUTURE_CONSUMPTIONS_DICT_NAME, device_number
+    )
+    if previous_future is not None:
+        future_consumption[device_number] = previous_future
+    backstream_meters[device_number] = _is_backstream_meter_kind(device.meter_kind)
+    previous_totals = _get_previous_device_value(
+        previous_contract_data, BACKSTREAM_TOTALS_DICT_NAME, device_number
+    )
+    backstream_totals[device_number] = (
+        previous_totals
+        if isinstance(previous_totals, dict)
+        else _build_backstream_totals(None)
+    )
+
+
+def _restore_previous_future_consumption(
+    previous_contract_data: dict[str, Any],
+    device_number: str,
+    future_consumption: dict[str, FutureConsumptionInfo | None],
+    backstream_totals: dict[str, dict[str, float | None]],
+) -> None:
+    """Keep previous future consumption when the fallback probe fails."""
+    if not future_consumption.get(device_number):
+        future_consumption[device_number] = _get_previous_device_value(
+            previous_contract_data, FUTURE_CONSUMPTIONS_DICT_NAME, device_number
+        )
+    current_totals = backstream_totals.get(device_number) or {}
+    if all(value is None for value in current_totals.values()):
+        previous_totals = _get_previous_device_value(
+            previous_contract_data, BACKSTREAM_TOTALS_DICT_NAME, device_number
+        )
+        backstream_totals[device_number] = (
+            previous_totals
+            if isinstance(previous_totals, dict)
+            else _build_backstream_totals(None)
+        )
+
+
+def _fallback_estimated_bill(
+    previous_contract_data: dict[str, Any],
+) -> dict[str, Any]:
+    """Return the previous estimated bill, or zeroed defaults on first-load failure."""
+    previous = previous_contract_data.get(ESTIMATED_BILL_DICT_NAME)
+    if isinstance(previous, dict):
+        return previous
+    return {
+        TOTAL_EST_BILL_ATTR_NAME: 0,
+        EST_BILL_DAYS_ATTR_NAME: 0,
+        EST_BILL_CONSUMPTION_PRICE_ATTR_NAME: 0,
+        EST_BILL_DELIVERY_PRICE_ATTR_NAME: 0,
+        EST_BILL_DISTRIBUTION_PRICE_ATTR_NAME: 0,
+        EST_BILL_TOTAL_KVA_PRICE_ATTR_NAME: 0,
+        EST_BILL_KWH_CONSUMPTION_ATTR_NAME: 0,
+    }
+
+
 async def _probe_future_consumption(
     fetcher: IecDataFetcher,
     contract_id: int,
@@ -476,6 +570,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
     async def _update_data(
         self,
     ) -> dict[str, dict[str, Any]]:
+        previous_data = self.data or {}
         contracts: dict[int, Contract] = await self._load_selected_contracts()
         await self._load_contract_account_mapping()
         localized_today = datetime.now(TIMEZONE)
@@ -511,12 +606,21 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         stat_tasks: list[asyncio.Task] = []
 
         for contract_id in self._contract_ids:
+            previous_contract = _previous_contract_data(previous_data, contract_id)
             contract = contracts.get(contract_id)
             if not contract:
-                _LOGGER.debug(
-                    "Contract %s is selected but not available in active contracts",
-                    contract_id,
-                )
+                if previous_contract:
+                    _LOGGER.warning(
+                        "Contract %s is selected but not available in active contracts; "
+                        "keeping previous data",
+                        contract_id,
+                    )
+                    data[str(contract_id)] = previous_contract
+                else:
+                    _LOGGER.debug(
+                        "Contract %s is selected but not available in active contracts",
+                        contract_id,
+                    )
                 continue
 
             bp_number_for_contract = await self._resolve_bp_number_for_contract(
@@ -595,10 +699,17 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
                 devices = await self._fetcher._get_devices_by_contract_id(contract_id)
                 if not devices:
-                    _LOGGER.debug(
-                        "No devices for contract %s. Skipping creating devices.",
-                        contract_id,
-                    )
+                    if previous_contract:
+                        _LOGGER.warning(
+                            "No devices for contract %s; keeping previous data",
+                            contract_id,
+                        )
+                        data[str(contract_id)] = previous_contract
+                    else:
+                        _LOGGER.debug(
+                            "No devices for contract %s. Skipping creating devices.",
+                            contract_id,
+                        )
                     continue
 
                 for device in devices or []:
@@ -671,12 +782,14 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                                 contract_id,
                                 reading_date,
                             )
-                            daily_readings[device.device_number] = []
-                            backstream_meters[device.device_number] = False
-                            backstream_totals[device.device_number] = {
-                                "total_back_stream_for_period": None,
-                                "total_export": None,
-                            }
+                            _restore_previous_device_data(
+                                previous_contract,
+                                device,
+                                daily_readings,
+                                future_consumption,
+                                backstream_meters,
+                                backstream_totals,
+                            )
                             continue
 
                         daily_readings[device.device_number] = meter.period_consumptions
@@ -707,12 +820,14 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                             contract_id,
                             reading_date,
                         )
-                        daily_readings[device.device_number] = []
-                        backstream_meters[device.device_number] = False
-                        backstream_totals[device.device_number] = {
-                            "total_back_stream_for_period": None,
-                            "total_export": None,
-                        }
+                        _restore_previous_device_data(
+                            previous_contract,
+                            device,
+                            daily_readings,
+                            future_consumption,
+                            backstream_meters,
+                            backstream_totals,
+                        )
 
                     # Verify today's date appears
                     await self._fetcher._verify_daily_readings_exist(
@@ -777,56 +892,24 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                             _LOGGER.warning(
                                 "Failed fetching FutureConsumption, data in IEC API is corrupted"
                             )
-                            future_consumption[device.device_number] = None
-                            backstream_totals[device.device_number] = (
-                                _build_backstream_totals(None)
+                            _restore_previous_future_consumption(
+                                previous_contract,
+                                device.device_number,
+                                future_consumption,
+                                backstream_totals,
                             )
 
-                    try:
-                        (
-                            estimated_bill,
-                            fixed_price,
-                            consumption_price,
-                            total_days,
-                            delivery_price,
-                            distribution_price,
-                            total_kva_price,
-                            estimated_kwh_consumption,
-                        ) = await self._estimate_bill(
-                            contract_id,
-                            bp_number_for_contract,
-                            device.device_number,
-                            is_private_producer,
-                            future_consumption,
-                            kwh_tariff,
-                            kva_tariff,
-                            last_invoice,
-                        )
-                    except Exception as e:  # noqa: BLE001
-                        # Deliberately broad: the bill estimate depends on third-party
-                        # payload shapes; log the traceback for diagnosis.
-                        _LOGGER.warning(
-                            "Failed to calculate estimated next bill: %s",
-                            e,
-                            exc_info=True,
-                        )
-                        estimated_bill = 0
-                        consumption_price = 0
-                        total_days = 0
-                        delivery_price = 0
-                        distribution_price = 0
-                        total_kva_price = 0
-                        estimated_kwh_consumption = 0
-
-                    estimated_bill_dict = {
-                        TOTAL_EST_BILL_ATTR_NAME: estimated_bill,
-                        EST_BILL_DAYS_ATTR_NAME: total_days,
-                        EST_BILL_CONSUMPTION_PRICE_ATTR_NAME: consumption_price,
-                        EST_BILL_DELIVERY_PRICE_ATTR_NAME: delivery_price,
-                        EST_BILL_DISTRIBUTION_PRICE_ATTR_NAME: distribution_price,
-                        EST_BILL_TOTAL_KVA_PRICE_ATTR_NAME: total_kva_price,
-                        EST_BILL_KWH_CONSUMPTION_ATTR_NAME: estimated_kwh_consumption,
-                    }
+                    estimated_bill_dict = await self._resolve_estimated_bill_dict(
+                        previous_contract,
+                        contract_id,
+                        bp_number_for_contract,
+                        device.device_number,
+                        is_private_producer,
+                        future_consumption,
+                        kwh_tariff,
+                        kva_tariff,
+                        last_invoice,
+                    )
 
             data[str(contract_id)] = {
                 CONTRACT_DICT_NAME: contracts.get(contract_id),
@@ -954,6 +1037,88 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             _LOGGER.exception("Failed updating IEC data")
             raise UpdateFailed("Failed Updating IEC data")
 
+    async def _resolve_estimated_bill_dict(
+        self,
+        previous_contract: dict[str, Any],
+        contract_id,
+        bp_number,
+        device_number,
+        is_private_producer,
+        future_consumption,
+        kwh_tariff,
+        kva_tariff,
+        last_invoice,
+    ) -> dict[str, Any]:
+        """Return a fresh estimated bill, or keep the last-known-good one."""
+        if future_consumption.get(device_number):
+            estimate = await self._build_estimated_bill_dict(
+                contract_id,
+                bp_number,
+                device_number,
+                is_private_producer,
+                future_consumption,
+                kwh_tariff,
+                kva_tariff,
+                last_invoice,
+            )
+            if estimate is not None:
+                return estimate
+        return _fallback_estimated_bill(previous_contract)
+
+    async def _build_estimated_bill_dict(
+        self,
+        contract_id,
+        bp_number,
+        device_number,
+        is_private_producer,
+        future_consumption,
+        kwh_tariff,
+        kva_tariff,
+        last_invoice,
+    ) -> dict[str, Any] | None:
+        """Calculate the estimated next bill in coordinator payload form."""
+        try:
+            estimate = await self._estimate_bill(
+                contract_id,
+                bp_number,
+                device_number,
+                is_private_producer,
+                future_consumption,
+                kwh_tariff,
+                kva_tariff,
+                last_invoice,
+            )
+        except Exception as e:  # noqa: BLE001
+            # Deliberately broad: the bill estimate depends on third-party
+            # payload shapes; log the traceback for diagnosis.
+            _LOGGER.warning(
+                "Failed to calculate estimated next bill: %s",
+                e,
+                exc_info=True,
+            )
+            return None
+        if estimate is None:
+            return None
+        (
+            estimated_bill,
+            fixed_price,
+            consumption_price,
+            total_days,
+            delivery_price,
+            distribution_price,
+            total_kva_price,
+            estimated_kwh_consumption,
+        ) = estimate
+        return {
+            TOTAL_EST_BILL_ATTR_NAME: estimated_bill,
+            EST_BILL_DAYS_ATTR_NAME: total_days,
+            EST_BILL_CONSUMPTION_PRICE_ATTR_NAME: consumption_price,
+            EST_BILL_DELIVERY_PRICE_ATTR_NAME: delivery_price,
+            EST_BILL_DISTRIBUTION_PRICE_ATTR_NAME: distribution_price,
+            EST_BILL_TOTAL_KVA_PRICE_ATTR_NAME: total_kva_price,
+            EST_BILL_KWH_CONSUMPTION_ATTR_NAME: estimated_kwh_consumption,
+        }
+
     async def _estimate_bill(
         self,
         contract_id,
@@ -1021,18 +1186,15 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
 
             if not last_meter_reading:
                 _LOGGER.warning(
-                    "Couldn't get Last Meter Read, WILL NOT calculate the usage part in estimated bill."
+                    "Couldn't get Last Meter Read, keeping the previous estimated bill."
                 )
-                last_meter_read = None
-                last_meter_read_date = datetime.now(TIMEZONE).date()
-                last_invoice = EMPTY_INVOICE
-            else:
-                last_meter_read = last_meter_reading.reading
-                last_meter_read_date = (
-                    last_meter_reading.reading_date.date()
-                    if last_meter_reading.reading_date
-                    else datetime.now(TIMEZONE).date()
-                )
+                return None
+            last_meter_read = last_meter_reading.reading
+            last_meter_read_date = (
+                last_meter_reading.reading_date.date()
+                if last_meter_reading.reading_date
+                else datetime.now(TIMEZONE).date()
+            )
 
             account_id = await self._get_account_id(contract_id)
             connection_size = await self._fetcher._get_connection_size(account_id)
