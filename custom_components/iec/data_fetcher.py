@@ -70,7 +70,7 @@ class IecDataFetcher:
         self._devices_by_contract_id: dict[int, list[DeviceInDevice]] = {}
         self._contracts_by_bp_number: dict[str, list[Contract]] = {}
         self._last_meter_reading: dict[tuple[int, int], MeterReading] = {}
-        self._devices_by_meter_id: dict[str, Devices] = {}
+        self._devices_by_meter_id: dict[tuple[int, str], Devices] = {}
         self._delivery_tariff_by_phase: dict[int, float] = {}
         self._distribution_tariff_by_phase: dict[int, float] = {}
         self._power_size_by_connection_size: dict[str, float] = {}
@@ -189,23 +189,30 @@ class IecDataFetcher:
                     return self._normalize_bp_number(str(bp_number))
         return self._normalize_bp_number(self._config_entry.data.get(CONF_BP_NUMBER))
 
-    async def _get_devices_by_device_id(self, meter_id: str) -> Devices | None:
-        """Fetch device details by meter ID, cached per cycle."""
-        devices = self._devices_by_meter_id.get(meter_id, _MISSING)
+    async def _get_devices_by_device_id(
+        self, contract_id: int | str, meter_id: str
+    ) -> Devices | None:
+        """Fetch device details by contract and meter ID, cached per cycle."""
+        normalized_contract_id = int(contract_id)
+        key = (normalized_contract_id, str(meter_id))
+        devices = self._devices_by_meter_id.get(key, _MISSING)
         if devices is _MISSING:
             try:
                 devices = await self._api_call(
-                    self.api.get_device_by_device_id(meter_id)
+                    self.api.get_device_by_device_id(
+                        str(meter_id), str(normalized_contract_id)
+                    )
                 )
                 if devices:
-                    self._devices_by_meter_id[meter_id] = devices
+                    self._devices_by_meter_id[key] = devices
             except IECError as e:
                 _LOGGER.warning(
-                    "Failed fetching device details by meter id %s: %s",
+                    "Failed fetching device details for contract %s meter id %s: %s",
+                    normalized_contract_id,
                     meter_id,
                     e,
                 )
-        return self._devices_by_meter_id.get(meter_id)
+        return self._devices_by_meter_id.get(key)
 
     async def _get_last_meter_reading(
         self, bp_number: str, contract_id: int, meter_id: str | int
@@ -690,6 +697,7 @@ class IecDataFetcher:
         self._today_readings = {}
         self._devices_by_contract_id = {}
         self._contracts_by_bp_number = {}
+        self._devices_by_meter_id = {}
         self._readings = {}
         self._last_meter_reading = {}
         self._kwh_tariff = _MISSING
