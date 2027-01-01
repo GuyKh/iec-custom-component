@@ -42,7 +42,7 @@ from .bill import (
     _select_meter_data,
     select_last_electric_invoice,
 )
-from .commons import TIMEZONE
+from .commons import TIMEZONE, is_commercial_account
 from .const import (
     ACCESS_TOKEN_EXPIRATION_TIME,
     ACCESS_TOKEN_ISSUED_AT,
@@ -51,6 +51,7 @@ from .const import (
     BACKSTREAM_TOTALS_DICT_NAME,
     CONF_BP_NUMBER,
     CONF_BP_NUMBER_TO_CONTRACT,
+    CONF_COMMERCIAL_BP_NUMBERS,
     CONF_SELECTED_CONTRACTS,
     CONF_USER_ID,
     CONTRACT_DICT_NAME,
@@ -68,6 +69,7 @@ from .const import (
     ESTIMATED_BILL_DICT_NAME,
     FUTURE_CONSUMPTIONS_DICT_NAME,
     INVOICE_DICT_NAME,
+    IS_COMMERCIAL_ATTR_NAME,
     IS_SHARED_ATTR_NAME,
     IS_SMART_METER_ATTR_NAME,
     JWT_DICT_NAME,
@@ -165,6 +167,11 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             for contract_id in contract_ids:
                 self._contract_to_bp_number[contract_id] = bp_number
         self._entry_data: dict[str, Any] = dict(config_entry.data)
+        self._commercial_bp_numbers = self._normalize_bp_number_set(
+            config_entry.data.get(CONF_COMMERCIAL_BP_NUMBERS)
+        )
+        self._customer_account_bp_numbers: set[str] = set()
+        self._customer_accounts_loaded = False
         self._account_id_by_contract: dict[int, UUID] = {}
         self._shared_contract_ids: set[int] = set()
         self._contract_account_mapping_loaded = False
@@ -315,13 +322,84 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
             self._entry_data = new_data
 
     @staticmethod
-    def _normalize_bp_number(bp_number: str | None) -> str | None:
-        if not bp_number:
+    def _normalize_bp_number(bp_number: object) -> str | None:
+        if bp_number is None:
+            return None
+        value = str(bp_number).strip()
+        if not value:
             return None
         try:
-            return str(int(bp_number))
+            return str(int(value))
         except ValueError:
-            return bp_number
+            return value
+
+    @classmethod
+    def _normalize_bp_number_set(cls, raw_bp_numbers: Any) -> set[str]:
+        if not isinstance(raw_bp_numbers, (list, tuple, set)):
+            return set()
+        return {
+            normalized_bp
+            for bp_number in raw_bp_numbers
+            if (normalized_bp := cls._normalize_bp_number(bp_number)) is not None
+        }
+
+    def _persist_commercial_bp_numbers(self) -> None:
+        new_data = {**self._entry_data}
+        if self._commercial_bp_numbers:
+            new_data[CONF_COMMERCIAL_BP_NUMBERS] = sorted(
+                self._commercial_bp_numbers
+            )
+        else:
+            new_data.pop(CONF_COMMERCIAL_BP_NUMBERS, None)
+
+        if new_data != self._entry_data:
+            self.hass.config_entries.async_update_entry(
+                entry=self._config_entry, data=new_data
+            )
+            self._entry_data = new_data
+
+    async def _load_customer_accounts(self) -> None:
+        if self._customer_accounts_loaded:
+            return
+
+        try:
+            customer = await self.api.get_customer()
+        except (
+            IECError,
+            ClientError,
+            TimeoutError,
+            AttributeError,
+            TypeError,
+            ValueError,
+        ) as err:
+            _LOGGER.debug("Failed fetching customer accounts: %s", err)
+            return
+
+        self._customer_accounts_loaded = True
+        if not customer:
+            return
+
+        primary_bp_number = self._normalize_bp_number(customer.bp_number)
+        if primary_bp_number:
+            self._customer_account_bp_numbers.add(primary_bp_number)
+            if not self._bp_number and not self._bp_number_to_contract:
+                self._bp_number = primary_bp_number
+
+        commercial_changed = False
+        for account in customer.accounts or []:
+            bp_number = self._normalize_bp_number(account.bp_number)
+            if not bp_number:
+                continue
+            self._customer_account_bp_numbers.add(bp_number)
+            if (
+                is_commercial_account(account)
+                and bp_number not in self._commercial_bp_numbers
+            ):
+                self._commercial_bp_numbers.add(bp_number)
+                commercial_changed = True
+
+        if commercial_changed:
+            self._persist_commercial_bp_numbers()
 
     def _set_contract_bp_mapping(self, contract_id: int, bp_number: str) -> None:
         normalized_bp_number = self._normalize_bp_number(bp_number)
@@ -378,22 +456,15 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         return mapped_bp_number
 
     async def _load_selected_contracts(self) -> dict[int, Contract]:
-        if not self._bp_number and not self._bp_number_to_contract:
-            try:
-                customer = await self.api.get_customer()
-                if customer:
-                    self._bp_number = customer.bp_number
-                else:
-                    self._bp_number = None
-            except IECError as e:
-                _LOGGER.warning("Failed fetching customer: %s", e)
-                self._bp_number = None
+        await self._load_customer_accounts()
 
         for contract_id in self._contract_ids:
             if contract_id not in self._contract_to_bp_number:
                 await self._resolve_bp_number_for_contract(contract_id)
 
-        bp_numbers = set(self._bp_number_to_contract.keys())
+        bp_numbers = set(self._bp_number_to_contract.keys()) | set(
+            self._customer_account_bp_numbers
+        )
         if not bp_numbers and self._bp_number:
             bp_numbers = {self._bp_number}
 
@@ -586,6 +657,10 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
                 CONTRACT_ID_ATTR_NAME: str(contract_id),
                 IS_SMART_METER_ATTR_NAME: is_smart_meter,
                 IS_SHARED_ATTR_NAME: contract_id in self._shared_contract_ids,
+                IS_COMMERCIAL_ATTR_NAME: bool(
+                    bp_number_for_contract
+                    and bp_number_for_contract in self._commercial_bp_numbers
+                ),
                 METER_ID_ATTR_NAME: None,
             }
 
@@ -974,7 +1049,7 @@ class IecApiCoordinator(DataUpdateCoordinator[dict[str, dict[str, Any]]]):
         if not is_private_producer:
             try:
                 devices_by_id = await self._fetcher._get_devices_by_device_id(
-                    device_number
+                    contract_id, device_number
                 )
 
                 if (

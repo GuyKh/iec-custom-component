@@ -28,14 +28,16 @@ from iec_api.masa_api_models.contact_account_user_profile import MainPortalContr
 from iec_api.models.exceptions import IECError
 from iec_api.models.jwt import JWT
 
+from .commons import is_commercial_account
 from .const import (
     CONF_AVAILABLE_CONTRACTS,
     CONF_BP_NUMBER,
     CONF_BP_NUMBER_TO_CONTRACT,
+    CONF_COMMERCIAL_BP_NUMBERS,
+    CONF_OTP_METHOD,
     CONF_SELECTED_CONTRACTS,
     CONF_TOTP_SECRET,
     CONF_USER_ID,
-    CONF_OTP_METHOD,
     DOMAIN,
 )
 
@@ -93,13 +95,16 @@ def _build_contract_label(contract_id: int, address: str | None) -> str:
     return f"Contract {contract_id} - {normalized_address}"
 
 
-def _normalize_bp_number(bp_number: str | None) -> str | None:
-    if not bp_number:
+def _normalize_bp_number(bp_number: object) -> str | None:
+    if bp_number is None:
+        return None
+    value = str(bp_number).strip()
+    if not value:
         return None
     try:
-        return str(int(bp_number))
+        return str(int(value))
     except ValueError:
-        return bp_number
+        return value
 
 
 def _normalize_otp_secret(otp_secret: str | None) -> str:
@@ -120,28 +125,54 @@ def _filter_bp_number_to_contract(
     return filtered
 
 
-async def _build_bp_number_to_contract(
-    client: IecClient,
-) -> tuple[dict[str, list[int]], dict[str, str]]:
-    bp_number_to_contract: dict[str, set[int]] = defaultdict(set)
-    contract_labels: dict[str, str] = {}
-
-    try:
-        user_profile = await client.get_masa_contact_account_user_profile()
-    except Exception as err:  # noqa: BLE001
-        _LOGGER.debug("Failed to fetch user profile for shared accounts: %s", err)
-        return {}, {}
-
-    if not user_profile:
-        return {}, {}
-
-    bp_numbers = {
+def _filter_commercial_bp_numbers(
+    commercial_bp_numbers: set[str] | list[str],
+    bp_number_to_contract: dict[str, list[int]],
+) -> list[str]:
+    normalized = {
         normalized_bp
-        for account in user_profile.accounts or []
-        if (normalized_bp := _normalize_bp_number(account.account_number)) is not None
+        for bp_number in commercial_bp_numbers
+        if (normalized_bp := _normalize_bp_number(bp_number)) is not None
     }
+    return sorted(bp for bp in normalized if bp in bp_number_to_contract)
 
-    for bp_number in bp_numbers:
+
+def _store_commercial_bp_numbers(
+    data: dict[str, Any], commercial_bp_numbers: list[str]
+) -> None:
+    if commercial_bp_numbers:
+        data[CONF_COMMERCIAL_BP_NUMBERS] = commercial_bp_numbers
+    else:
+        data.pop(CONF_COMMERCIAL_BP_NUMBERS, None)
+
+
+def _collect_customer_account_bps(
+    customer: Any,
+    bp_numbers: set[str],
+    commercial_bp_numbers: set[str],
+) -> None:
+    if not customer:
+        return
+
+    primary_bp_number = _normalize_bp_number(customer.bp_number)
+    if primary_bp_number:
+        bp_numbers.add(primary_bp_number)
+    for account in customer.accounts or []:
+        normalized_bp = _normalize_bp_number(account.bp_number)
+        if normalized_bp is None:
+            continue
+        bp_numbers.add(normalized_bp)
+        if is_commercial_account(account):
+            commercial_bp_numbers.add(normalized_bp)
+
+
+async def _fetch_contracts_for_bp_numbers(
+    client: IecClient,
+    bp_numbers: set[str],
+    bp_number_to_contract: dict[str, set[int]],
+    contract_labels: dict[str, str],
+) -> None:
+    for bp_number in sorted(bp_numbers):
         try:
             contracts: list[Contract] = await client.get_contracts(bp_number)
         except Exception as err:  # noqa: BLE001
@@ -158,39 +189,96 @@ async def _build_bp_number_to_contract(
                     contract_id, contract.address
                 )
 
-    if user_profile and user_profile.connection_between_contact_and_contract:
-        for connection in user_profile.connection_between_contact_and_contract:
-            portal_contract: MainPortalContract = connection.contract
-            if not portal_contract or not portal_contract.site:
-                continue
 
-            contract_id = portal_contract.contract_acc_number_in_shoval
-            if not contract_id:
-                continue
+async def _resolve_shared_contracts(
+    client: IecClient,
+    user_profile: Any,
+    bp_number_to_contract: dict[str, set[int]],
+    contract_labels: dict[str, str],
+    commercial_bp_numbers: set[str],
+) -> None:
+    if not user_profile or not user_profile.connection_between_contact_and_contract:
+        return
 
-            normalized_contract_id = int(contract_id)
-            shared_bp_number: str | None = None
-            try:
-                customer_mobile = await client.get_customer_mobile(str(contract_id))
-                if customer_mobile and customer_mobile.customer:
-                    shared_bp_number = _normalize_bp_number(
-                        customer_mobile.customer.bp_number
-                    )
-            except Exception as err:  # noqa: BLE001
-                _LOGGER.debug(
-                    "Failed to resolve bp_number for shared contract %s: %s",
-                    normalized_contract_id,
-                    err,
-                )
+    for connection in user_profile.connection_between_contact_and_contract:
+        portal_contract: MainPortalContract = connection.contract
+        if not portal_contract or not portal_contract.site:
+            continue
 
-            if not shared_bp_number:
-                continue
+        contract_id = portal_contract.contract_acc_number_in_shoval
+        if not contract_id:
+            continue
 
-            bp_number_to_contract[shared_bp_number].add(normalized_contract_id)
-            contract_labels[str(normalized_contract_id)] = _build_contract_label(
+        normalized_contract_id = int(contract_id)
+        shared_bp_number: str | None = None
+        try:
+            customer_mobile = await client.get_customer_mobile(str(contract_id))
+            if customer_mobile and customer_mobile.customer:
+                mobile_customer = customer_mobile.customer
+                shared_bp_number = _normalize_bp_number(mobile_customer.bp_number)
+                if shared_bp_number:
+                    for account in mobile_customer.accounts or []:
+                        if (
+                            _normalize_bp_number(account.bp_number) == shared_bp_number
+                            and is_commercial_account(account)
+                        ):
+                            commercial_bp_numbers.add(shared_bp_number)
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.debug(
+                "Failed to resolve bp_number for shared contract %s: %s",
                 normalized_contract_id,
-                portal_contract.site.full_address,
+                err,
             )
+
+        if not shared_bp_number:
+            continue
+
+        bp_number_to_contract[shared_bp_number].add(normalized_contract_id)
+        contract_labels[str(normalized_contract_id)] = _build_contract_label(
+            normalized_contract_id,
+            portal_contract.site.full_address,
+        )
+
+
+async def _build_bp_number_to_contract(
+    client: IecClient,
+) -> tuple[dict[str, list[int]], dict[str, str], set[str]]:
+    bp_number_to_contract: dict[str, set[int]] = defaultdict(set)
+    contract_labels: dict[str, str] = {}
+    bp_numbers: set[str] = set()
+    commercial_bp_numbers: set[str] = set()
+
+    try:
+        customer = await client.get_customer()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("Failed to fetch customer accounts: %s", err)
+        customer = None
+    _collect_customer_account_bps(
+        customer, bp_numbers, commercial_bp_numbers
+    )
+
+    try:
+        user_profile = await client.get_masa_contact_account_user_profile()
+    except Exception as err:  # noqa: BLE001
+        _LOGGER.debug("Failed to fetch user profile for shared accounts: %s", err)
+        user_profile = None
+
+    if user_profile:
+        for account in user_profile.accounts or []:
+            normalized_bp = _normalize_bp_number(account.account_number)
+            if normalized_bp is not None:
+                bp_numbers.add(normalized_bp)
+
+    await _fetch_contracts_for_bp_numbers(
+        client, bp_numbers, bp_number_to_contract, contract_labels
+    )
+    await _resolve_shared_contracts(
+        client,
+        user_profile,
+        bp_number_to_contract,
+        contract_labels,
+        commercial_bp_numbers,
+    )
 
     return (
         {
@@ -198,6 +286,7 @@ async def _build_bp_number_to_contract(
             for bp_number, contract_ids in bp_number_to_contract.items()
         },
         contract_labels,
+        commercial_bp_numbers,
     )
 
 
@@ -271,6 +360,7 @@ class IecConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         (
                             bp_number_to_contract,
                             contract_labels,
+                            commercial_bp_numbers,
                         ) = await _build_bp_number_to_contract(client)
                         contract_ids = sorted(
                             {
@@ -293,10 +383,15 @@ class IecConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                         elif len(contract_ids) == 1:
                             selected_contracts = [contract_ids[0]]
                             data[CONF_SELECTED_CONTRACTS] = selected_contracts
-                            data[CONF_BP_NUMBER_TO_CONTRACT] = (
-                                _filter_bp_number_to_contract(
-                                    bp_number_to_contract, selected_contracts
-                                )
+                            filtered_mapping = _filter_bp_number_to_contract(
+                                bp_number_to_contract, selected_contracts
+                            )
+                            data[CONF_BP_NUMBER_TO_CONTRACT] = filtered_mapping
+                            _store_commercial_bp_numbers(
+                                data,
+                                _filter_commercial_bp_numbers(
+                                    commercial_bp_numbers, filtered_mapping
+                                ),
                             )
                             data.pop(CONF_BP_NUMBER, None)
                             return self._async_create_iec_entry(data)
@@ -310,6 +405,12 @@ class IecConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                                 for contract_id in contract_ids
                             }
                             data[CONF_BP_NUMBER_TO_CONTRACT] = bp_number_to_contract
+                            _store_commercial_bp_numbers(
+                                data,
+                                _filter_commercial_bp_numbers(
+                                    commercial_bp_numbers, bp_number_to_contract
+                                ),
+                            )
                             data.pop(CONF_BP_NUMBER, None)
                             self.data = data
                             return await self.async_step_select_contracts()
@@ -376,8 +477,18 @@ class IecConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             else:
                 data = {**self.data}
                 data[CONF_SELECTED_CONTRACTS] = selected_contracts
-                data[CONF_BP_NUMBER_TO_CONTRACT] = _filter_bp_number_to_contract(
+                filtered_mapping = _filter_bp_number_to_contract(
                     data[CONF_BP_NUMBER_TO_CONTRACT], selected_contracts
+                )
+                data[CONF_BP_NUMBER_TO_CONTRACT] = filtered_mapping
+                commercial_bp_numbers = data.get(CONF_COMMERCIAL_BP_NUMBERS, [])
+                if not isinstance(commercial_bp_numbers, list):
+                    commercial_bp_numbers = []
+                _store_commercial_bp_numbers(
+                    data,
+                    _filter_commercial_bp_numbers(
+                        commercial_bp_numbers, filtered_mapping
+                    ),
                 )
                 if data.get(CONF_AVAILABLE_CONTRACTS):
                     data.pop(CONF_AVAILABLE_CONTRACTS)

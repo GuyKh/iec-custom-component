@@ -12,6 +12,7 @@ from homeassistant.components.diagnostics import async_redact_data
 from .const import (
     CONF_BP_NUMBER,
     CONF_BP_NUMBER_TO_CONTRACT,
+    CONF_COMMERCIAL_BP_NUMBERS,
     CONF_USER_ID,
     JWT_DICT_NAME,
 )
@@ -21,6 +22,7 @@ TO_REDACT = {
     CONF_USER_ID,
     CONF_BP_NUMBER,
     CONF_BP_NUMBER_TO_CONTRACT,
+    CONF_COMMERCIAL_BP_NUMBERS,
     JWT_DICT_NAME,
 }
 

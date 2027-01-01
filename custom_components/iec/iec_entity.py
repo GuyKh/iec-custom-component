@@ -24,6 +24,7 @@ class IecEntity(CoordinatorEntity[IecApiCoordinator]):
         meter_id: str | None,
         iec_entity_type: IecEntityType,
         is_shared: bool = False,
+        is_commercial: bool = False,
     ):
         """Set up a IEC entity."""
         super().__init__(coordinator)
@@ -31,11 +32,13 @@ class IecEntity(CoordinatorEntity[IecApiCoordinator]):
         self.meter_id = meter_id
         self.iec_entity_type = iec_entity_type
         self.is_shared = is_shared
+        self.is_commercial = is_commercial
         self._attr_device_info = get_device_info(
             self.contract_id if iec_entity_type != IecEntityType.GENERIC else "Generic",
             self.meter_id,
             self.iec_entity_type,
             self.is_shared,
+            self.is_commercial,
         )
 
 

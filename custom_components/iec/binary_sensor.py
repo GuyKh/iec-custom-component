@@ -20,6 +20,7 @@ from .commons import get_device_info, IecEntityType
 from .const import (
     STATICS_DICT_NAME,
     INVOICE_DICT_NAME,
+    IS_COMMERCIAL_ATTR_NAME,
     IS_SHARED_ATTR_NAME,
     JWT_DICT_NAME,
     EMPTY_INVOICE,
@@ -126,6 +127,9 @@ class IecBinarySensorEntity(IecEntity, BinarySensorEntity):
             attributes_to_add.get(METER_ID_ATTR_NAME) if attributes_to_add else None,
             IecEntityType.CONTRACT,
             bool(attributes_to_add and attributes_to_add.get(IS_SHARED_ATTR_NAME)),
+            bool(
+                attributes_to_add and attributes_to_add.get(IS_COMMERCIAL_ATTR_NAME)
+            ),
         )
         self.entity_description = entity_description
         self._attr_unique_id = f"{str(contract_id)}_{entity_description.key}"
@@ -160,4 +164,5 @@ class IecBinarySensorEntity(IecEntity, BinarySensorEntity):
             None,
             IecEntityType.CONTRACT,
             self.is_shared,
+            self.is_commercial,
         )
